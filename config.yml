@@ -1,0 +1,24 @@
+default:
+  database:
+    host: "mysql"
+    port: 3306
+    dbname: "hiv_cohort"
+    user: "hiv_user"
+    password: "hiv_password"
+  
+  dashboard:
+    title: "National HIV Cohort Outcomes Dashboard"
+    refresh_interval: 300  # seconds
+    
+  analytics:
+    retention_period_months: 12
+    ltfu_threshold_days: 90
+    viral_load_threshold: 1000
+
+production:
+  database:
+    host: "${DB_HOST}"
+    port: "${DB_PORT}"
+    dbname: "${DB_NAME}"
+    user: "${DB_USER}"
+    password: "${DB_PASSWORD}"
