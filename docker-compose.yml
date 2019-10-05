@@ -1,0 +1,37 @@
+version: '3.8'
+
+services:
+  hiv-dashboard:
+    build: .
+    ports:
+      - "3838:3838"
+    volumes:
+      - ./data:/srv/shiny-server/national-hiv-cohort-dash/data
+      - ./logs:/var/log/shiny-server
+    environment:
+      - R_CONFIG_ACTIVE=production
+    restart: unless-stopped
+    networks:
+      - hiv-network
+
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: hiv_cohort
+      MYSQL_USER: hiv_user
+      MYSQL_PASSWORD: hiv_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "3306:3306"
+    networks:
+      - hiv-network
+
+networks:
+  hiv-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
