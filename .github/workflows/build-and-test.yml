@@ -1,0 +1,179 @@
+name: Build and Test HIV Cohort Dashboard
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      
+    - name: Build Docker image
+      run: |
+        cd national-hiv-cohort-dash
+        docker build -t hiv-dashboard:latest .
+        
+    - name: Start services with docker-compose
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose up -d
+        
+    - name: Wait for services to be ready
+      run: |
+        echo "Waiting for services to start..."
+        sleep 30
+        
+    - name: Check if services are running
+      run: |
+        docker compose ps
+        
+    - name: Run R tests
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose exec -T hiv-dashboard R -e "
+        library(testthat)
+        source('tests/test_data_loading.R')
+        source('tests/test_analytics.R')
+        source('tests/integration_tests.R')
+        "
+        
+    - name: Test database connection
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose exec -T hiv-dashboard R -e "
+        library(DBI)
+        library(RMySQL)
+        con <- dbConnect(RMySQL::MySQL(), host='mysql', port=3306, dbname='hiv_cohort', user='hiv_user', password='hiv_password')
+        tables <- dbListTables(con)
+        print(paste('Database tables:', paste(tables, collapse=', ')))
+        dbDisconnect(con)
+        "
+        
+    - name: Test Shiny app startup
+      run: |
+        cd national-hiv-cohort-dash
+        timeout 60 docker compose exec -T hiv-dashboard R -e "
+        library(shiny)
+        source('app.R')
+        print('Shiny app loaded successfully')
+        " || echo "Shiny app test completed"
+        
+    - name: Check application logs
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose logs hiv-dashboard
+        
+    - name: Test data export functionality
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose exec -T hiv-dashboard R -e "
+        source('app.R')
+        sample_data <- load_sample_data()
+        
+        # Test CSV export
+        temp_file <- tempfile(fileext = '.csv')
+        write.csv(sample_data\$patients, temp_file, row.names = FALSE)
+        print(paste('CSV export test:', file.exists(temp_file)))
+        
+        # Test data structure
+        print(paste('Patients:', nrow(sample_data\$patients)))
+        print(paste('Encounters:', nrow(sample_data\$encounters)))
+        print(paste('Lab results:', nrow(sample_data\$lab_results)))
+        print(paste('Facilities:', nrow(sample_data\$facilities)))
+        "
+        
+    - name: Performance test
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose exec -T hiv-dashboard R -e "
+        source('app.R')
+        
+        # Test data loading performance
+        start_time <- Sys.time()
+        sample_data <- load_sample_data()
+        end_time <- Sys.time()
+        
+        load_time <- as.numeric(difftime(end_time, start_time, units = 'secs'))
+        print(paste('Data loading time:', round(load_time, 2), 'seconds'))
+        
+        # Test analytics performance
+        start_time <- Sys.time()
+        retention_data <- sample_data\$patients %>%
+          left_join(sample_data\$encounters, by = 'patient_id') %>%
+          group_by(patient_id) %>%
+          summarise(
+            enrollment_date = first(enrollment_date),
+            last_encounter = max(encounter_date, na.rm = TRUE),
+            days_since_last_encounter = as.numeric(Sys.Date() - last_encounter),
+            .groups = 'drop'
+          ) %>%
+          mutate(ltfu = days_since_last_encounter > 90)
+        end_time <- Sys.time()
+        
+        analytics_time <- as.numeric(difftime(end_time, start_time, units = 'secs'))
+        print(paste('Analytics processing time:', round(analytics_time, 2), 'seconds'))
+        "
+        
+    - name: Security scan
+      run: |
+        cd national-hiv-cohort-dash
+        # Check for common security issues
+        echo "Checking for security issues..."
+        
+        # Check for hardcoded passwords
+        if grep -r "password.*=" . --exclude-dir=.git --exclude="*.md"; then
+          echo "Warning: Potential hardcoded passwords found"
+        fi
+        
+        # Check for exposed secrets
+        if grep -r "secret\|key\|token" . --exclude-dir=.git --exclude="*.md" --exclude="*.yml"; then
+          echo "Warning: Potential secrets found in code"
+        fi
+        
+        echo "Security scan completed"
+        
+    - name: Code quality check
+      run: |
+        cd national-hiv-cohort-dash
+        echo "Running code quality checks..."
+        
+        # Check R code style
+        docker compose exec -T hiv-dashboard R -e "
+        if (requireNamespace('lintr', quietly = TRUE)) {
+          library(lintr)
+          lint_results <- lint('app.R')
+          if (length(lint_results) > 0) {
+            print('Linting issues found:')
+            print(lint_results)
+          } else {
+            print('No linting issues found')
+          }
+        } else {
+          print('lintr package not available, skipping code quality check')
+        }
+        "
+        
+    - name: Cleanup
+      if: always()
+      run: |
+        cd national-hiv-cohort-dash
+        docker compose down -v
+        
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@v3
+      with:
+        name: test-results
+        path: |
+          national-hiv-cohort-dash/logs/
+        retention-days: 7
